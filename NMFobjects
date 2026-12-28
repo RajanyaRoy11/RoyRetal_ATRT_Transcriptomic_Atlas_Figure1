@@ -1,0 +1,66 @@
+Folder that saves objects generated from the following script. Only the malignant clusters are selected and subsetted for running NMF
+
+out_dir <- paste0(file.path(dir,"NMFobjects", s))
+ range = 2:25 # in Tirosh paper they use only 4-9, but there they don't have the ranking method to select the best rank as applied here (and written by Barkley)
+  message("running NMF for ranks 2-", tail(range, 1), " | start time: ", format(Sys.time(), "%d.%m. %X"))
+  res.list = lapply(range, function(r){
+    nmf(data, rank = r, nrun = 1, seed = "ica", method = "nsNMF")#, .options = "P28-v") # forces usage of 28 cores, leads to error if not granted
+  })
+  names(res.list) = range
+  save(res.list, file = paste0(out_dir, "raw_res-list_", s, ".RData"))
+  
+
+  # 3. ---- select optimal rank -----
+  # plan(sequential)
+  modules.list <- lapply(res.list, NMFToModules, gmin = 5)
+  print(sapply(modules.list, length))
+  comp <- as.numeric(names(modules.list)) - sapply(modules.list, length)
+  print(comp)
+  mi <- min(comp)
+  r <- names(which(comp == mi))
+  r <- r[length(r)] # chooses the rank for which the next bigger rank does not add another "useful" (gmin >= 5) module
+  message("selecting rank ", r)
+  res <- res.list[[r]]
+  save(res, file = paste0(out_dir, "res_final-rank_", s, ".RData")) # saves selected result
+
+  # 4. ---- add NMF modules to object -----
+  tryCatch(expr = {
+    modules <- NMFToModules(res, gmin = 5)
+    scores <- basis(res)
+    colnames(scores) <- names(modules)
+    coefs <- coefficients(res)
+    rownames(coefs) <- names(modules)
+    # order modules
+    h <- Heatmap(coefs, clustering_distance_columns = "euclidean")
+    o <- row_order(h)
+    scores <- scores[, o]
+    coefs <- coefs[o, ]
+    modules <- modules[o]
+    print(modules)
+    subset_obj <- AddMetaData(subset_obj, t(coefs), col.name = rownames(coefs))
+    # cluster NMF output
+    h <- Heatmap(coefs, clustering_distance_columns = "euclidean")
+    hcl <- as.hclust(column_dend(h))
+    sig <- cutree(hcl, k = length(modules))
+    nmf <- c(by(t(coefs), INDICES = sig, FUN = function(x) {
+      names(modules)[which.max(colMeans(x))]
+    }))[sig]
+    subset_obj@meta.data$nmf <- factor(nmf, levels = names(modules))
+    col_nmf <- c(brewer.pal(12, "Set3"), brewer.pal(8, "Set1"))[1:nlevels(subset_obj$nmf)]
+    names(col_nmf) <- levels(subset_obj$nmf)
+  }, error = function(e) {
+    c()
+  })
+  save(subset_obj, file = paste0(out_dir, "post_NMF_sobj_r", r, "_", s, ".RData")) # save seurat object with nmf modules
+
+  # saving the modules to an excel file
+  max_length <- max(sapply(modules, length))
+  modulesSave <- lapply(modules, function(vec) {
+    if (length(vec) < max_length) {
+      c(vec, rep(NA, max_length - length(vec)))
+    } else {
+      vec
+    }
+  })
+  data_frame <- data.frame(modulesSave)
+  write_xlsx(data_frame, path = paste0(out_dir, "all_modules_r", r, "_", s, ".xlsx"))
